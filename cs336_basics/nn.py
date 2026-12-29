@@ -83,3 +83,31 @@ class SwiGLU(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.w2(silu(self.w1(x)) * self.w3(x))
+
+
+class RotaryPositionalEmbedding(nn.Module):
+    """Rotate each pair (x[2k], x[2k+1]) by an angle that depends on the position."""
+
+    def __init__(
+        self,
+        theta: float,
+        d_k: int,
+        max_seq_len: int,
+        device: torch.device | None = None,
+    ):
+        super().__init__()
+        i = torch.arange(0, d_k, 2, device=device)
+        inv_freq = 1.0 / theta ** (i / d_k)  # (d_k / 2,)
+        positions = torch.arange(max_seq_len, device=device)
+        angles = torch.outer(positions, inv_freq)  # (max_seq_len, d_k / 2)
+        self.register_buffer("cos", torch.cos(angles), persistent=False)
+        self.register_buffer("sin", torch.sin(angles), persistent=False)
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
+        cos = self.cos[token_positions]  # (..., seq_len, d_k / 2)
+        sin = self.sin[token_positions]
+        first = x[..., 0::2]  # elements 0, 2, 4, ...
+        second = x[..., 1::2]  # elements 1, 3, 5, ...
+        new_first = cos * first - sin * second
+        new_second = sin * first + cos * second
+        return torch.stack((new_first, new_second), dim=-1).flatten(-2)

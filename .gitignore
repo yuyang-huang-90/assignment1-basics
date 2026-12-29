@@ -161,3 +161,5 @@ cython_debug/
 
 .ruff_cache/
 *.zip
+# downloaded text, tokenizers and token IDs
+data/

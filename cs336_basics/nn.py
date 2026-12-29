@@ -1,6 +1,7 @@
 import torch
+import math
 from torch import nn
-from einops import einsum
+from einops import einsum, rearrange
 
 
 class Linear(nn.Module):
@@ -111,3 +112,65 @@ class RotaryPositionalEmbedding(nn.Module):
         new_first = cos * first - sin * second
         new_second = sin * first + cos * second
         return torch.stack((new_first, new_second), dim=-1).flatten(-2)
+
+
+def softmax(x: torch.Tensor, dim: int) -> torch.Tensor:
+    x = x - x.max(dim=dim, keepdim=True).values
+    exp = torch.exp(x)
+    return exp / exp.sum(dim=dim, keepdim=True)
+
+
+def scaled_dot_product_attention(
+    Q: torch.Tensor,
+    K: torch.Tensor,
+    V: torch.Tensor,
+    mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    # Q: (..., n, d_k)   K: (..., m, d_k)   V: (..., m, d_v)
+    # mask: (..., n, m)
+    d_k = Q.shape[-1]
+    scores = einsum(Q, K, "... n d_k, ... m d_k -> ... n m") / math.sqrt(d_k)
+    if mask is not None:
+        scores = scores.masked_fill(~mask, float("-inf"))
+    weights = softmax(scores, dim=-1)
+    return einsum(weights, V, "... n m, ... m d_v -> ... n d_v")  # (..., n, d_v)
+
+
+class CausalMultiHeadSelfAttention(nn.Module):
+    def __init__(
+        self,
+        d_model: int,
+        num_heads: int,
+        max_seq_len: int | None = None,
+        theta: float | None = None,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ):
+        super().__init__()
+        self.num_heads = num_heads
+        d_k = d_model // num_heads
+        self.q_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.k_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.v_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.output_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.rope = None
+        if theta is not None:
+            self.rope = RotaryPositionalEmbedding(theta, d_k, max_seq_len, device=device)
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor | None = None) -> torch.Tensor:
+        # x: (..., seq_len, d_model)
+        seq_len = x.shape[-2]
+        Q = rearrange(self.q_proj(x), "... seq (head d) -> ... head seq d", head=self.num_heads)
+        K = rearrange(self.k_proj(x), "... seq (head d) -> ... head seq d", head=self.num_heads)
+        V = rearrange(self.v_proj(x), "... seq (head d) -> ... head seq d", head=self.num_heads)
+        if self.rope is not None:
+            if token_positions is None:
+                token_positions = torch.arange(seq_len, device=x.device)
+            else:
+                token_positions = token_positions.unsqueeze(-2)
+            Q = self.rope(Q, token_positions)
+            K = self.rope(K, token_positions)
+        mask = torch.ones(seq_len, seq_len, dtype=torch.bool, device=x.device).tril()
+        out = scaled_dot_product_attention(Q, K, V, mask)
+        out = rearrange(out, "... head seq d -> ... seq (head d)")
+        return self.output_proj(out)

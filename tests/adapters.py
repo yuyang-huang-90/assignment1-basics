@@ -16,10 +16,22 @@ from cs336_basics.nn import (
     RMSNorm,
     RotaryPositionalEmbedding,
     SwiGLU,
+    TransformerBlock,
+    TransformerLM,
     scaled_dot_product_attention,
     silu,
     softmax,
 )
+
+
+def _rename_weights(weights: dict[str, Tensor]) -> dict[str, Tensor]:
+    """Map the reference ``.weight`` names to this package's ``g`` (RMSNorm) and ``W``."""
+    renamed = {}
+    for name, value in weights.items():
+        module = name.removesuffix(".weight")
+        is_norm = module.split(".")[-1].startswith("ln")
+        renamed[f"{module}.{'g' if is_norm else 'W'}"] = value
+    return renamed
 
 
 def run_linear(
@@ -312,7 +324,9 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
+    layer = TransformerBlock(d_model, num_heads, d_ff, max_seq_len, theta)
+    layer.load_state_dict(_rename_weights(weights))
+    return layer(in_features)
 
 
 def run_transformer_lm(
@@ -394,7 +408,11 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    model = TransformerLM(
+        vocab_size, context_length, d_model, num_layers, num_heads, d_ff, rope_theta
+    )
+    model.load_state_dict(_rename_weights(weights))
+    return model(in_indices)
 
 
 def run_rmsnorm(

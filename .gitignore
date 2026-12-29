@@ -163,3 +163,6 @@ cython_debug/
 *.zip
 # downloaded text, tokenizers and token IDs
 data/
+
+# checkpoints
+runs/
